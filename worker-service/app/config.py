@@ -6,6 +6,9 @@ class Settings(BaseSettings):
     rabbitmq_url: str = "amqp://guest:guest@rabbitmq:5672/"
     redis_url: str = "redis://redis:6379/0"
     queue_name: str = "code_jobs"
+    dlx_name: str = "code_jobs.dlx"
+    dlq_name: str = "code_jobs.dlq"
+    max_job_retries: int = 3
     redis_channel_prefix: str = "submission:"
     execution_timeout_sec: int = 10
     max_output_bytes: int = 65536

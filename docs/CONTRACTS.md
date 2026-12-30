@@ -31,6 +31,15 @@ Shared schemas used across api-service, worker-service, and websocket-service.
 }
 ```
 
+Topology: durable queue `code_jobs` dead-letters to exchange
+`code_jobs.dlx` (direct) → durable queue `code_jobs.dlq`. Messages are
+persistent with header `x-retry-count` (starts at 0). On infrastructure
+failure the worker republishes with the header incremented, up to
+`MAX_JOB_RETRIES` (default 3); the next failure (and any malformed
+message immediately) is rejected without requeue → DLQ, and the
+submission is marked `FAILED`. User-code failures (non-zero exit,
+timeout) are terminal results, not retries.
+
 ## Redis — channel `submission:{submissionId}`
 
 ```json

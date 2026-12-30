@@ -36,14 +36,14 @@ def build_specs(
         ),
         "java": LanguageSpec(
             image=java_image,
-            run_user="root",
+            run_user="runner",
             files=lambda code: {"Main.java": code},
             compile_cmd=["javac", "Main.java"],
             run_cmd=["java", "Main"],
         ),
         "cpp": LanguageSpec(
             image=cpp_image,
-            run_user="root",
+            run_user="runner",
             files=lambda code: {"main.cpp": code},
             compile_cmd=["g++", "-o", "main", "main.cpp", "-std=c++17"],
             run_cmd=["./main"],

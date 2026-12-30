@@ -48,6 +48,36 @@ services:
     ports:
       - "${API_PORT:-8000}:8000"
 
+  # The Docker socket is held ONLY by this proxy. Nothing that handles
+  # user-submitted code (api-service, websocket-service, frontend, and
+  # the per-run sandbox containers) can reach the Docker API directly;
+  # the worker talks to it over TCP with just the container/exec surface
+  # enabled (no images, volumes, networks, build, or swarm access).
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      # Endpoint groups the worker needs to create/run/remove sandboxes.
+      CONTAINERS: "1"
+      EXEC: "1"
+      POST: "1"
+      VERSION: "1"
+      INFO: "1"
+      PING: "1"
+      # Everything else stays disabled (default-deny in the proxy).
+      IMAGES: "0"
+      BUILD: "0"
+      VOLUMES: "0"
+      NETWORKS: "0"
+      SWARM: "0"
+      SERVICES: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      SYSTEM: "0"
+      DISTRIBUTION: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
   worker-service:
     build: ./worker-service
     restart: unless-stopped
@@ -56,9 +86,11 @@ services:
       MONGODB_URI: mongodb://mongodb:27017/codeplatform
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       REDIS_URL: redis://redis:6379/0
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # No socket mount: route Docker API calls through the proxy above.
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
     depends_on:
+      docker-socket-proxy:
+        condition: service_started
       mongodb:
         condition: service_healthy
       rabbitmq:

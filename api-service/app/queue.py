@@ -4,6 +4,7 @@ import logging
 import aio_pika
 
 from app.config import settings
+from app.queue_topology import declare_topology
 from app.schemas import QueueJobMessage
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ class JobQueue:
     async def connect(cls) -> None:
         cls.connection = await aio_pika.connect_robust(settings.rabbitmq_url)
         cls.channel = await cls.connection.channel()
-        await cls.channel.declare_queue(settings.queue_name, durable=True)
+        await declare_topology(cls.channel)
 
     @classmethod
     async def disconnect(cls) -> None:
@@ -30,6 +31,7 @@ class JobQueue:
         message = aio_pika.Message(
             body=job.model_dump_json().encode(),
             delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+            headers={"x-retry-count": 0},
         )
         await cls.channel.default_exchange.publish(
             message,

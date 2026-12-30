@@ -1,4 +1,4 @@
-.PHONY: check up down build-images build test logs scale-workers
+.PHONY: check up down build-images build test test-unit logs scale-workers
 
 check:
 	@./scripts/check-docker.sh
@@ -21,6 +21,11 @@ logs:
 
 test: check
 	./scripts/integration_test.sh
+
+# Separate invocations: api-service and worker-service both use the `app` package.
+test-unit:
+	python3 -m pytest api-service/tests -q
+	python3 -m pytest worker-service/tests -q
 
 scale-workers: check
 	docker compose up -d --scale worker-service=3

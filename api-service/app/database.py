@@ -74,3 +74,19 @@ class Database:
     async def list_submissions(cls, limit: int = 50) -> list[dict[str, Any]]:
         cursor = cls.submissions().find().sort("createdAt", -1).limit(limit)
         return await cursor.to_list(length=limit)
+
+    @classmethod
+    async def update_status(
+        cls,
+        submission_id: str,
+        status: SubmissionStatus,
+        error: Optional[str] = None,
+    ) -> None:
+        """Minimal terminal update used when a job cannot be enqueued."""
+        update: dict[str, Any] = {"status": status.value, "updatedAt": utc_now()}
+        if error is not None:
+            update["error"] = error
+        await cls.submissions().update_one(
+            {"_id": ObjectId(submission_id)},
+            {"$set": update},
+        )

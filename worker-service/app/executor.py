@@ -11,6 +11,7 @@ from typing import Optional
 import docker
 from docker.errors import DockerException
 from docker.models.containers import Container
+from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import ReadTimeout
 
 from app.config import settings
@@ -80,20 +81,43 @@ class DockerExecutor:
                 error=f"Unsupported language: {language}",
             )
         spec = self.specs[language]
+        # Defense in depth: never execute user code as root, even if a
+        # language spec is misconfigured.
+        if spec.run_user in ("root", "0", ""):
+            return ExecutionResult(
+                stdout="",
+                stderr=f"Refusing to run sandbox as root (language={language})",
+                exit_code=-1,
+                timed_out=False,
+                error=f"Refusing to run sandbox as root (language={language})",
+            )
         if spec.stdin:
             return self._run_stdin(spec, code)
         return self._run_compiled(spec, code)
 
     def _container_sandbox_kwargs(self, run_user: str, *, tmpfs_tmp: bool = True) -> dict:
+        if run_user in ("root", "0", ""):
+            raise ValueError(f"refusing to run sandbox as root (user={run_user!r})")
+        # The sandbox is the security boundary for user code. It receives
+        # no Docker socket, no network, no capabilities, and cannot gain
+        # privileges (no-new-privileges). The only writable path is an
+        # exec-capable tmpfs /tmp (needed for compiled languages); the
+        # root filesystem is read-only in both execution modes.
         kwargs: dict = {
             "network_mode": "none",
             "mem_limit": "256m",
             "nano_cpus": int(0.5 * 1e9),
             "pids_limit": 64,
             "user": run_user,
+            "read_only": True,
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "environment": {"HOME": "/tmp"},
         }
         if tmpfs_tmp:
-            kwargs["tmpfs"] = {"/tmp": "size=16m,mode=1777"}
+            # `exec` is required: Docker mounts tmpfs noexec by default,
+            # which would stop compiled binaries (C++ ./main) from running.
+            kwargs["tmpfs"] = {"/tmp": "size=64m,mode=1777,nosuid,nodev,exec"}
         return kwargs
 
     def _run_stdin(self, spec: LanguageSpec, code: str) -> ExecutionResult:
@@ -103,7 +127,6 @@ class DockerExecutor:
                 image=spec.image,
                 command=spec.command,
                 stdin_open=True,
-                read_only=True,
                 **self._container_sandbox_kwargs(spec.run_user),
             )
             container.start()
@@ -127,7 +150,21 @@ class DockerExecutor:
                 timed_out=False,
             )
 
-        except ReadTimeout:
+        except (ReadTimeout, RequestsConnectionError) as e:
+            # container.wait(timeout=...) raises ReadTimeout over a direct
+            # socket, but ConnectionError("... Read timed out") when the
+            # call goes through the docker-socket-proxy. Both mean the
+            # same thing here: the execution budget expired.
+            is_timeout = isinstance(e, ReadTimeout) or "timed out" in str(e).lower()
+            if not is_timeout:
+                logger.exception("Docker stdin execution failed")
+                return ExecutionResult(
+                    stdout="",
+                    stderr="",
+                    exit_code=-1,
+                    timed_out=False,
+                    error=str(e),
+                )
             if container:
                 try:
                     container.kill()
@@ -180,7 +217,8 @@ class DockerExecutor:
                 run_steps.append(run_step)
             else:
                 run_steps.append(run_step)
-            # tmpfs mounts are often noexec — compile/run on normal writable /tmp instead
+            # Rootfs is read-only; compiled sources/binaries live on the
+            # exec-capable tmpfs /tmp from _container_sandbox_kwargs.
             script = (
                 "set -e; "
                 + "; ".join(write_steps)
@@ -189,7 +227,7 @@ class DockerExecutor:
             )
             compiled_timeout = settings.execution_timeout_sec + 25
 
-            sandbox = self._container_sandbox_kwargs(spec.run_user, tmpfs_tmp=False)
+            sandbox = self._container_sandbox_kwargs(spec.run_user)
             container = self.client.containers.create(
                 image=spec.image,
                 command=["sleep", str(sleep_sec)],

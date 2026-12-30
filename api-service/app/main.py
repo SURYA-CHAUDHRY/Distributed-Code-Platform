@@ -1,9 +1,12 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.auth import enforce_submission_limits
+from app.cache import CacheMiddleware
+from app.circuit_breaker import CircuitOpenError, publish_breaker
 from app.config import settings
 from app.languages import SUPPORTED_LANGUAGES
 from app.database import Database
@@ -40,6 +43,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last so it is outermost: safe GETs are served from cache before
+# reaching CORS/routing.
+app.add_middleware(CacheMiddleware)
 
 
 @app.get("/health")
@@ -47,7 +53,11 @@ async def health():
     return {"status": "ok"}
 
 
-@app.post("/submissions", response_model=CreateSubmissionResponse)
+@app.post(
+    "/submissions",
+    response_model=CreateSubmissionResponse,
+    dependencies=[Depends(enforce_submission_limits)],
+)
 async def create_submission(body: CreateSubmissionRequest):
     if body.language not in SUPPORTED_LANGUAGES:
         raise HTTPException(
@@ -65,13 +75,32 @@ async def create_submission(body: CreateSubmissionRequest):
     doc = await Database.create_submission(body.language, body.code)
     submission_id = str(doc["_id"])
 
-    await JobQueue.publish_job(
-        QueueJobMessage(
-            submissionId=submission_id,
-            language=body.language,
-            code=body.code,
-        )
+    job = QueueJobMessage(
+        submissionId=submission_id,
+        language=body.language,
+        code=body.code,
     )
+    try:
+        await publish_breaker.call(lambda: JobQueue.publish_job(job))
+    except Exception as exc:
+        # Never leave the submission stuck in QUEUED when it cannot be
+        # enqueued: mark it FAILED (terminal) before returning 503.
+        logger.exception("Failed to enqueue submission submissionId=%s", submission_id)
+        try:
+            await Database.update_status(
+                submission_id,
+                SubmissionStatus.FAILED,
+                error=f"Failed to enqueue job: {exc}",
+            )
+        except Exception:
+            logger.exception(
+                "Failed to mark submission FAILED submissionId=%s", submission_id
+            )
+        if isinstance(exc, CircuitOpenError):
+            detail = "Job queue unavailable (circuit breaker open)"
+        else:
+            detail = "Job queue unavailable"
+        raise HTTPException(status_code=503, detail=detail) from exc
 
     logger.info("Created submission submissionId=%s", submission_id)
     return CreateSubmissionResponse(

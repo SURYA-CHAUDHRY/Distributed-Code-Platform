@@ -53,7 +53,7 @@ newgrp docker
 ## 3. Deploy application
 
 ```bash
-git clone https://github.com/SURYA-CHAUDHRY/Distributed-Code-Plateform.git code-platform
+git clone https://github.com/SURYA-CHAUDHRY/Distributed-Code-Platform.git code-platform
 cd code-platform
 
 cp .env.example .env
@@ -91,7 +91,17 @@ sudo certbot certonly --standalone -d yourdomain.com
 
 - Restrict SSH to your IP in the security group
 - Keep ports 8000, 8001, and 15672 closed in the security group (see Step 1)
-- Only `worker-service` mounts `/var/run/docker.sock`
+- Only `docker-socket-proxy` mounts `/var/run/docker.sock`; `worker-service`
+  reaches the Docker API through it (containers/exec only). Nothing that
+  handles user code — API, frontend, WebSocket, or sandbox containers — has
+  socket access
+- Sandboxes run as non-root (`runner`, uid 1000) with `cap_drop: ALL`,
+  `no-new-privileges`, read-only rootfs, no network
+- Set `API_KEYS` (per-user keys) and `REQUIRE_HTTPS=true` before exposing
+  the API; `SUBMISSION_RATE_LIMIT_PER_MINUTE` caps submissions per user/IP
+- First deploy of the DLQ topology: delete the old `code_jobs` queue once
+  (`rabbitmqctl delete_queue code_jobs`, stack stopped) so it is recreated
+  with dead-letter arguments, or RabbitMQ rejects the declaration
 - Set `EXECUTION_TIMEOUT_SEC` and `MAX_CODE_BYTES` conservatively
 - For production, move MongoDB/RabbitMQ/Redis to managed services (DocumentDB, Amazon MQ, ElastiCache)
 
@@ -116,7 +126,7 @@ curl http://localhost:8001/health  # internal
 ```
 Internet → :80 Nginx → frontend / api / websocket
                               ↓
-                    worker (Docker socket) → sandbox containers
+                    worker → docker-socket-proxy (only socket holder) → sandbox containers
 ```
 
 All infrastructure containers run on the same host for v1. Scale horizontally by adding more EC2 instances with shared MongoDB, RabbitMQ, and Redis endpoints in `.env`.
