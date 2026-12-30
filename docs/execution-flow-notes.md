@@ -100,6 +100,39 @@ QUEUED ──▶ RUNNING ──▶ COMPLETED   (exit code 0)
                       ──▶ TIMEOUT    (exceeded 10s)
 ```
 
+### Failure recovery — no submission stays `QUEUED` forever
+
+Terminal status is written at the moment of failure, but those writes are
+best-effort:
+
+1. **Enqueue failure (API):** if RabbitMQ publish fails (or its circuit is
+   open), the API writes `FAILED` itself and returns `503`
+   (`api-service/app/main.py`).
+2. **Processing failure (Worker):** retries are republished with an
+   incremented `x-retry-count`; once exhausted, or for a poison message,
+   the job is dead-lettered and the worker writes `FAILED`
+   (`worker-service/app/main.py`).
+3. **The remaining gap:** if **MongoDB itself is down** during either
+   terminal write, the update raises, is only logged, and the document is
+   stranded in `QUEUED`/`RUNNING`.
+
+The safety net for case 3 is the scheduled sweep
+(`api-service/app/stale_cleanup.py`): every
+`STALE_CLEANUP_INTERVAL_SEC` (60 s) it runs one atomic `update_many` that
+marks `QUEUED`/`RUNNING` documents with `updatedAt` older than
+`STALE_SUBMISSION_AFTER_SEC` (900 s) as `FAILED`. The filter is evaluated
+by Mongo at update time, so a job that finished normally in the meantime
+is never overwritten; a sweep that fails on the same Mongo outage is
+logged and retried on the next interval, so recovery is automatic once
+MongoDB returns. The 15-minute threshold is far above the ~10 s execution
+timeout plus queue backlog.
+
+Known follow-up (the next improvement to discuss): the sweep updates
+MongoDB but does not publish a Redis status event, so a browser still
+connected over WebSocket learns the outcome on its next
+`GET /submissions/{id}` poll/refresh rather than instantly; publishing a
+`FAILED` event from the sweep would close that gap.
+
 ## Services and APIs
 
 ### API Service — `api-service` (FastAPI, port 8000)

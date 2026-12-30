@@ -2,7 +2,7 @@
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from bson import ObjectId
@@ -62,6 +62,25 @@ class FakeDatabase:
             if error is not None:
                 doc["error"] = error
 
+    @classmethod
+    async def mark_stale_submissions_failed(cls, stale_after_sec, now=None):
+        """In-memory mirror of Database.mark_stale_submissions_failed."""
+        now = now or datetime.now(timezone.utc)
+        cutoff = now - timedelta(seconds=stale_after_sec)
+        count = 0
+        for doc in cls.docs.values():
+            if doc["status"] in ("QUEUED", "RUNNING") and doc["updatedAt"] < cutoff:
+                doc["status"] = "FAILED"
+                doc["updatedAt"] = now
+                doc["error"] = (
+                    f"Stale submission cleanup: no progress for over "
+                    f"{stale_after_sec}s, marking FAILED (the job may "
+                    f"have been lost during an outage). "
+                    f"Please resubmit to run again."
+                )
+                count += 1
+        return count
+
 
 class FakeQueue:
     published: list = []
@@ -97,6 +116,11 @@ def fake_infra(monkeypatch):
     monkeypatch.setattr(main_module.Database, "get_submission", FakeDatabase.get_submission)
     monkeypatch.setattr(main_module.Database, "list_submissions", FakeDatabase.list_submissions)
     monkeypatch.setattr(main_module.Database, "update_status", FakeDatabase.update_status)
+    monkeypatch.setattr(
+        main_module.Database,
+        "mark_stale_submissions_failed",
+        FakeDatabase.mark_stale_submissions_failed,
+    )
     monkeypatch.setattr(main_module.JobQueue, "publish_job", FakeQueue.publish_job)
 
     yield

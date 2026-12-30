@@ -32,6 +32,17 @@ class Settings(BaseSettings):
     circuit_breaker_failure_threshold: int = 5
     circuit_breaker_reset_timeout_sec: int = 30
 
+    # Stale-submission cleanup sweep (app/stale_cleanup.py): QUEUED/RUNNING
+    # submissions untouched for longer than stale_submission_after_sec are
+    # marked FAILED. This is the safety net for terminal updates that could
+    # not be written at the time (e.g. MongoDB down during the worker's
+    # dead-letter update), which would otherwise strand a submission in
+    # QUEUED forever. Normal jobs finish in seconds (execution timeout is
+    # 10s), so 15 minutes is a very generous staleness bound. Set the
+    # interval to 0 to disable the sweep.
+    stale_submission_after_sec: int = 900
+    stale_cleanup_interval_sec: int = 60
+
     class Config:
         env_file = ".env"
         extra = "ignore"

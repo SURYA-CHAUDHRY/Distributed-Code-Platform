@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -11,6 +12,7 @@ from app.config import settings
 from app.languages import SUPPORTED_LANGUAGES
 from app.database import Database
 from app.queue import JobQueue
+from app.stale_cleanup import stale_cleanup_loop
 from app.schemas import (
     CreateSubmissionRequest,
     CreateSubmissionResponse,
@@ -28,10 +30,18 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     await Database.connect()
     await JobQueue.connect()
+    # Safety net: sweep submissions stranded in QUEUED/RUNNING when a
+    # terminal update could not be written (e.g. MongoDB down at that
+    # moment). See app/stale_cleanup.py.
+    cleanup_task = asyncio.create_task(stale_cleanup_loop())
     logger.info("API service started")
-    yield
-    await JobQueue.disconnect()
-    await Database.disconnect()
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        await asyncio.gather(cleanup_task, return_exceptions=True)
+        await JobQueue.disconnect()
+        await Database.disconnect()
 
 
 app = FastAPI(title="Code Platform API", lifespan=lifespan)

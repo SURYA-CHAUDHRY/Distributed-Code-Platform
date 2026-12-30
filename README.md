@@ -57,9 +57,21 @@ that run user code never see the socket.
   a user-code failure) is republished with `x-retry-count` incremented, up
   to `MAX_JOB_RETRIES` (default 3). After that it is rejected to
   `code_jobs.dlq` via the `code_jobs.dlx` exchange and the submission is
-  marked `FAILED` — jobs never sit in `QUEUED` forever. Malformed messages
-  dead-letter immediately. Publishing failures at the API likewise mark
-  the submission `FAILED` and return `503` instead of stranding it.
+  marked `FAILED`. Malformed messages dead-letter immediately. Publishing
+  failures at the API likewise mark the submission `FAILED` and return
+  `503` instead of stranding it.
+- **Stale-submission cleanup** — the terminal `FAILED` write above is
+  best-effort at the moment of failure: if MongoDB itself is down when the
+  API (enqueue failure) or worker (dead-letter) tries to write it, that
+  submission would otherwise stay `QUEUED`/`RUNNING` forever. A background
+  sweep in the API service (`api-service/app/stale_cleanup.py`, every
+  `STALE_CLEANUP_INTERVAL_SEC` = 60 s) atomically marks any
+  `QUEUED`/`RUNNING` doc whose `updatedAt` is older than
+  `STALE_SUBMISSION_AFTER_SEC` (default 900 s) as `FAILED` with an
+  explanatory error. A sweep that hits the same Mongo outage is logged and
+  retried next interval, so stranded jobs self-heal when Mongo returns;
+  the status/age filter means in-flight and already-terminal submissions
+  are never touched. Set `STALE_CLEANUP_INTERVAL_SEC=0` to disable.
 - **Circuit breaker** — RabbitMQ publishes are guarded (5 consecutive
   failures open the breaker for 30 s; half-open trial then closes it),
   failing fast with `503` instead of hanging on a dead broker.
@@ -159,7 +171,7 @@ Unit tests (no infra needed; Mongo/RabbitMQ/Docker are faked):
 
 ```bash
 python3.11 -m venv .venv && .venv/bin/pip install -r api-service/requirements-dev.txt -r worker-service/requirements-dev.txt
-.venv/bin/python -m pytest api-service/tests -q      # auth, rate limit, breaker, cache, enqueue-failure
+.venv/bin/python -m pytest api-service/tests -q      # auth, rate limit, breaker, cache, enqueue-failure, stale cleanup
 .venv/bin/python -m pytest worker-service/tests -q   # sandbox hardening, retry/DLQ decisions
 ```
 
@@ -168,7 +180,10 @@ python3.11 -m venv .venv && .venv/bin/pip install -r api-service/requirements-de
 Run them as separate invocations: both services use the `app` package name.
 Coverage: API-key auth (+HTTPS enforcement), per-user/per-IP rate limiting,
 circuit-breaker open/half-open/close, submissions never stuck in `QUEUED`
-on enqueue failure, cache HIT/MISS/bypass, non-root + `cap_drop=["ALL"]` +
+on enqueue failure, the stale-submission sweep (old `QUEUED`/`RUNNING` →
+`FAILED`, fresh/terminal docs untouched, threshold override, exact Mongo
+filter/update, and the loop surviving a Mongo outage and recovering),
+cache HIT/MISS/bypass, non-root + `cap_drop=["ALL"]` +
 read-only sandbox kwargs for every language, proxy `wait()` timeout →
 `TIMEOUT`, and the retry-limit decision.
 
